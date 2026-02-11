@@ -1,0 +1,1184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WORMC1 - Worms Artillery Game</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #111; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: 'Courier New', monospace; color: #fff; }
+#gameCanvas { border: 2px solid #444; cursor: crosshair; image-rendering: pixelated; }
+#controls { margin-top: 10px; color: #aaa; font-size: 12px; text-align: center; max-width: 640px; line-height: 1.6; }
+#controls b { color: #ff0; }
+#startScreen { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10; background: rgba(0,0,0,0.92); padding: 40px; border-radius: 8px; border: 2px solid #0aa; }
+#startScreen h1 { color: #0ff; font-size: 28px; margin-bottom: 10px; text-shadow: 0 0 10px #0ff; }
+#startScreen h2 { color: #0a0; font-size: 14px; margin-bottom: 20px; }
+#startScreen .info { color: #aaa; font-size: 12px; margin-bottom: 5px; }
+#startScreen button { padding: 12px 40px; font-size: 18px; font-family: 'Courier New', monospace; background: #0a6; color: #fff; border: 2px solid #0f0; cursor: pointer; margin-top: 15px; }
+#startScreen button:hover { background: #0c8; }
+.weapon-list { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 20px; text-align: left; margin: 10px 0; }
+.weapon-list span { color: #ff0; }
+</style>
+</head>
+<body>
+
+<div id="startScreen">
+  <h1>WORMC1</h1>
+  <h2>Worms Artillery Game - DOS BASIC Port</h2>
+  <div class="weapon-list">
+    <div><span>1</span> Bomb</div>
+    <div><span>2</span> Air Strike</div>
+    <div><span>3</span> Chaingun</div>
+    <div><span>4</span> Teleport</div>
+    <div><span>5</span> Grenade</div>
+    <div><span>6</span> Dragon Punch</div>
+    <div><span>7</span> Drill</div>
+    <div><span>8</span> Missile</div>
+    <div><span>9</span> Builder</div>
+    <div><span>0</span> Parachute Bomb</div>
+  </div>
+  <div class="info">Arrow Keys = Move | Number Keys = Weapons | Space = Confirm</div>
+  <div class="info">Player 1 (Red) vs AI (Blue)</div>
+  <button onclick="startGame()">START GAME</button>
+</div>
+
+<canvas id="gameCanvas" width="640" height="480"></canvas>
+<div id="controls">
+  <b>Arrow Keys</b>: Move | <b>1-0</b>: Select Weapon | <b>Space</b>: Fire/Confirm |
+  <b>Left/Right</b>: Aim Direction | <b>Up/Down</b>: Adjust Power | <b>Esc</b>: Cancel
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = 640, H = 480;
+
+// Terrain data stored as ImageData for pixel-level collision
+let terrainData;
+let terrainCanvas, terrainCtx;
+
+// Game state
+const game = {
+  state: 'menu', // menu, playerTurn, aiTurn, aiming, animating, gameOver
+  turn: 1, // 1 = player, 2 = AI
+  message: '',
+  messageTimer: 0,
+  selectedWeapon: -1,
+  aimDir: 1, // 1=right, -1=left
+  power: 50,
+  cursorX: 320, cursorY: 240,
+  showCursor: false,
+  animating: false,
+};
+
+// Player 1 (human)
+const p1 = {
+  x: 0, y: 0, hp: 100, maxHp: 100, name: 'WORMY',
+  color: '#f44', bodyColor: '#d22', eyeColor: '#fff',
+  ammo: { air: 2, teleport: 2, grenade: 5, missile: 1, builder: 2, parachute: 1 },
+  fallDist: 0,
+};
+
+// Player 2 (AI)
+const p2 = {
+  x: 0, y: 0, hp: 100, maxHp: 100, name: 'CPU',
+  color: '#48f', bodyColor: '#26c', eyeColor: '#fff',
+  ammo: { air: 2, teleport: 2, grenade: 5, missile: 1, builder: 2, parachute: 1 },
+  fallDist: 0,
+};
+
+const weapons = [
+  null, // index 0 unused
+  { name: 'Bomb', key: '1', unlimited: true },
+  { name: 'Air Strike', key: '2', ammoKey: 'air' },
+  { name: 'Chaingun', key: '3', unlimited: true },
+  { name: 'Teleport', key: '4', ammoKey: 'teleport' },
+  { name: 'Grenade', key: '5', ammoKey: 'grenade' },
+  { name: 'Dragon Punch', key: '6', unlimited: true },
+  { name: 'Drill', key: '7', unlimited: true },
+  { name: 'Missile', key: '8', ammoKey: 'missile' },
+  { name: 'Builder', key: '9', ammoKey: 'builder' },
+  { name: 'Parachute Bomb', key: '0', ammoKey: 'parachute' },
+];
+
+// Input
+const keys = {};
+const keysJustPressed = {};
+document.addEventListener('keydown', e => {
+  if (!keys[e.key]) keysJustPressed[e.key] = true;
+  keys[e.key] = true;
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// ========== TERRAIN ==========
+function generateTerrain() {
+  terrainCanvas = document.createElement('canvas');
+  terrainCanvas.width = W;
+  terrainCanvas.height = H;
+  terrainCtx = terrainCanvas.getContext('2d');
+
+  // Sky gradient
+  const skyGrad = terrainCtx.createLinearGradient(0, 0, 0, H);
+  skyGrad.addColorStop(0, '#004466');
+  skyGrad.addColorStop(0.5, '#006688');
+  skyGrad.addColorStop(1, '#008899');
+  terrainCtx.fillStyle = skyGrad;
+  terrainCtx.fillRect(0, 0, W, H);
+
+  // Generate terrain heights using layered sine waves (like original's hills)
+  const heights = [];
+  const seed1 = Math.random() * 100;
+  const seed2 = Math.random() * 100;
+  const seed3 = Math.random() * 100;
+  for (let x = 0; x < W; x++) {
+    let h = H * 0.55; // base height
+    h += Math.sin((x + seed1) * 0.008) * 80;
+    h += Math.sin((x + seed2) * 0.02) * 40;
+    h += Math.sin((x + seed3) * 0.05) * 15;
+    // Create some flat plateaus like the original
+    if (x > 80 && x < 180) h = Math.min(h, H * 0.5);
+    if (x > 350 && x < 450) h = Math.min(h, H * 0.45);
+    if (x > 500 && x < 580) h = Math.min(h, H * 0.52);
+    heights.push(Math.floor(h));
+  }
+
+  // Draw terrain
+  for (let x = 0; x < W; x++) {
+    const ht = heights[x];
+    // Ground layers
+    const groundGrad = terrainCtx.createLinearGradient(0, ht, 0, H);
+    groundGrad.addColorStop(0, '#4a2');
+    groundGrad.addColorStop(0.05, '#3a1');
+    groundGrad.addColorStop(0.15, '#861');
+    groundGrad.addColorStop(0.5, '#642');
+    groundGrad.addColorStop(1, '#431');
+    terrainCtx.fillStyle = groundGrad;
+    terrainCtx.fillRect(x, ht, 1, H - ht);
+
+    // Grass tufts on top
+    if (Math.random() > 0.5) {
+      terrainCtx.fillStyle = '#5c3';
+      terrainCtx.fillRect(x, ht - 2, 1, 3);
+    }
+  }
+
+  // Add some texture dots
+  for (let i = 0; i < 2000; i++) {
+    const tx = Math.random() * W | 0;
+    const ty = heights[tx] + Math.random() * (H - heights[tx]) | 0;
+    const c = Math.random() > 0.5 ? '#553' : '#764';
+    terrainCtx.fillStyle = c;
+    terrainCtx.fillRect(tx, ty, 1, 1);
+  }
+
+  // Water at bottom
+  terrainCtx.fillStyle = '#159';
+  terrainCtx.fillRect(0, H - 20, W, 20);
+  const waterGrad = terrainCtx.createLinearGradient(0, H - 20, 0, H);
+  waterGrad.addColorStop(0, 'rgba(30,120,200,0.6)');
+  waterGrad.addColorStop(1, 'rgba(10,40,100,0.8)');
+  terrainCtx.fillStyle = waterGrad;
+  terrainCtx.fillRect(0, H - 20, W, 20);
+
+  terrainData = terrainCtx.getImageData(0, 0, W, H);
+  return heights;
+}
+
+function isSolid(x, y) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 0 || x >= W || y < 0 || y >= H) return false;
+  const idx = (y * W + x) * 4;
+  const r = terrainData.data[idx];
+  const g = terrainData.data[idx + 1];
+  const b = terrainData.data[idx + 2];
+  // Sky colors are blue-ish with low red/green; ground is brownish/greenish
+  // Water is solid too
+  if (y >= H - 20) return true; // water
+  // Check if it's sky (dark blue shades)
+  if (r < 20 && g < 110 && b > 60) return false; // sky
+  // After explosions, destroyed terrain becomes sky color
+  return true;
+}
+
+function destroyTerrain(cx, cy, radius) {
+  const imgData = terrainCtx.getImageData(0, 0, W, H);
+  const skyR = 0, skyG = 68, skyB = 102;
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx * dx + dy * dy <= radius * radius) {
+        const px = Math.round(cx + dx);
+        const py = Math.round(cy + dy);
+        if (px >= 0 && px < W && py >= 0 && py < H && py < H - 20) {
+          const idx = (py * W + px) * 4;
+          imgData.data[idx] = skyR;
+          imgData.data[idx + 1] = skyG;
+          imgData.data[idx + 2] = skyB;
+          imgData.data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+  terrainCtx.putImageData(imgData, 0, 0);
+  terrainData = terrainCtx.getImageData(0, 0, W, H);
+}
+
+function buildTerrain(cx, cy, w, h) {
+  terrainCtx.fillStyle = '#999';
+  terrainCtx.fillRect(cx, cy, w, h);
+  terrainCtx.strokeStyle = '#bbb';
+  terrainCtx.lineWidth = 1;
+  terrainCtx.strokeRect(cx, cy, w, h);
+  // Rivets
+  terrainCtx.fillStyle = '#666';
+  [4, w-4].forEach(rx => [4, h-4].forEach(ry => {
+    terrainCtx.beginPath();
+    terrainCtx.arc(cx + rx, cy + ry, 2, 0, Math.PI * 2);
+    terrainCtx.fill();
+  }));
+  terrainData = terrainCtx.getImageData(0, 0, W, H);
+}
+
+function findGround(x) {
+  x = Math.max(0, Math.min(W - 1, Math.round(x)));
+  for (let y = 0; y < H - 20; y++) {
+    if (isSolid(x, y)) return y;
+  }
+  return H - 25;
+}
+
+// ========== WORM DRAWING ==========
+function drawWorm(p, flip) {
+  const x = p.x, y = p.y;
+  ctx.save();
+  // Body
+  ctx.fillStyle = p.bodyColor;
+  ctx.beginPath();
+  ctx.ellipse(x, y - 8, 7, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = p.color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Head
+  ctx.fillStyle = p.color;
+  ctx.beginPath();
+  ctx.arc(x, y - 18, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 0.5;
+  ctx.stroke();
+  // Eyes
+  const ed = flip ? -2 : 2;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(x + ed, y - 19, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(x + ed + (flip ? -0.5 : 0.5), y - 19, 1.2, 0, Math.PI * 2);
+  ctx.fill();
+  // Health bar above
+  const barW = 24, barH = 3;
+  const hpFrac = Math.max(0, p.hp / p.maxHp);
+  ctx.fillStyle = '#300';
+  ctx.fillRect(x - barW/2, y - 28, barW, barH);
+  ctx.fillStyle = hpFrac > 0.5 ? '#0f0' : hpFrac > 0.25 ? '#ff0' : '#f00';
+  ctx.fillRect(x - barW/2, y - 28, barW * hpFrac, barH);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 0.5;
+  ctx.strokeRect(x - barW/2, y - 28, barW, barH);
+  // Name
+  ctx.fillStyle = '#fff';
+  ctx.font = '8px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(p.name, x, y - 31);
+  ctx.restore();
+}
+
+// ========== EXPLOSIONS ==========
+const explosions = [];
+function addExplosion(x, y, radius, damage) {
+  explosions.push({ x, y, radius, maxRadius: radius, frame: 0, maxFrame: 20, damage });
+  destroyTerrain(x, y, radius);
+  // Check damage to worms
+  const d1 = Math.sqrt((p1.x - x) ** 2 + (p1.y - y) ** 2);
+  const d2 = Math.sqrt((p2.x - x) ** 2 + (p2.y - y) ** 2);
+  if (d1 < radius + 12) {
+    const dmg = Math.round(damage * (1 - d1 / (radius + 12)));
+    p1.hp -= Math.max(5, dmg);
+    // Knockback
+    p1.x += (p1.x - x) > 0 ? 8 : -8;
+  }
+  if (d2 < radius + 12) {
+    const dmg = Math.round(damage * (1 - d2 / (radius + 12)));
+    p2.hp -= Math.max(5, dmg);
+    p2.x += (p2.x - x) > 0 ? 8 : -8;
+  }
+}
+
+function drawExplosions() {
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    const e = explosions[i];
+    const progress = e.frame / e.maxFrame;
+    const r = e.maxRadius * (0.3 + progress * 0.7);
+    // Outer glow
+    ctx.globalAlpha = 1 - progress;
+    ctx.fillStyle = '#f80';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r * 1.3, 0, Math.PI * 2);
+    ctx.fill();
+    // Inner fire
+    ctx.fillStyle = '#ff4';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    // Core
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r * 0.3 * (1 - progress), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    e.frame++;
+    if (e.frame >= e.maxFrame) explosions.splice(i, 1);
+  }
+}
+
+// ========== PROJECTILES ==========
+const projectiles = [];
+function addProjectile(x, y, vx, vy, type, owner) {
+  projectiles.push({ x, y, vx, vy, type, owner, life: 0 });
+}
+
+function updateProjectiles() {
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life++;
+
+    if (p.type === 'bomb' || p.type === 'grenade') {
+      p.vy += 0.15; // gravity
+    } else if (p.type === 'parachute') {
+      p.vy = Math.min(p.vy + 0.05, 1.2); // slow fall
+    } else if (p.type === 'missile') {
+      p.vy -= 0.02; // slight upward
+    } else if (p.type === 'chaingun') {
+      // no gravity, fast
+    } else if (p.type === 'airstrike') {
+      p.vy += 0.3;
+    }
+
+    // Check collision with terrain
+    const px = Math.round(p.x), py = Math.round(p.y);
+    if (px < -50 || px > W + 50 || py > H + 50) {
+      projectiles.splice(i, 1);
+      continue;
+    }
+    if (py > 0 && isSolid(px, py)) {
+      if (p.type === 'bomb') {
+        addExplosion(px, py, 35, 25);
+      } else if (p.type === 'grenade') {
+        addExplosion(px, py, 40, 20);
+      } else if (p.type === 'parachute') {
+        addExplosion(px, py, 40, 20);
+      } else if (p.type === 'missile') {
+        addExplosion(px, py, 30, 23);
+        // Multi-missile: spawn additional explosions
+        setTimeout(() => addExplosion(px - 50, py, 30, 23), 100);
+        setTimeout(() => addExplosion(px + 50, py, 30, 23), 200);
+      } else if (p.type === 'chaingun') {
+        addExplosion(px, py, 8, 3);
+      } else if (p.type === 'airstrike') {
+        addExplosion(px, py, 25, 25);
+      } else if (p.type === 'drill') {
+        destroyTerrain(px, py, 5);
+        // Drill keeps going - don't remove unless deep
+        if (p.life > 150) { projectiles.splice(i, 1); }
+        continue;
+      }
+      projectiles.splice(i, 1);
+      continue;
+    }
+    // Check direct hit on worms
+    const d1 = Math.sqrt((p1.x - p.x) ** 2 + ((p1.y - 8) - p.y) ** 2);
+    const d2 = Math.sqrt((p2.x - p.x) ** 2 + ((p2.y - 8) - p.y) ** 2);
+    if (p.type === 'chaingun') {
+      if (d1 < 12 && p.owner !== p1) { addExplosion(p.x, p.y, 8, 3); projectiles.splice(i, 1); continue; }
+      if (d2 < 12 && p.owner !== p2) { addExplosion(p.x, p.y, 8, 3); projectiles.splice(i, 1); continue; }
+    }
+  }
+}
+
+function drawProjectiles() {
+  for (const p of projectiles) {
+    ctx.save();
+    if (p.type === 'bomb') {
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#888';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Fuse spark
+      ctx.fillStyle = '#ff0';
+      ctx.beginPath();
+      ctx.arc(p.x + 2, p.y - 4, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'grenade') {
+      ctx.fillStyle = '#0a0';
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, 5, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0f0';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (p.type === 'missile') {
+      ctx.fillStyle = '#f44';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 6);
+      ctx.lineTo(p.x + 3, p.y + 4);
+      ctx.lineTo(p.x - 3, p.y + 4);
+      ctx.closePath();
+      ctx.fill();
+      // Flame trail
+      ctx.fillStyle = '#f80';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y + 6, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'parachute') {
+      // Chute
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 12, 10, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 12, 10, Math.PI, 0);
+      ctx.fill();
+      // Lines
+      ctx.beginPath();
+      ctx.moveTo(p.x - 10, p.y - 12);
+      ctx.lineTo(p.x, p.y);
+      ctx.moveTo(p.x + 10, p.y - 12);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      // Bomb
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'chaingun') {
+      ctx.fillStyle = '#ff0';
+      ctx.fillRect(p.x - 1, p.y - 1, 3, 3);
+    } else if (p.type === 'airstrike') {
+      ctx.fillStyle = '#f44';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f80';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 4, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'drill') {
+      ctx.fillStyle = '#aaa';
+      ctx.fillRect(p.x - 2, p.y - 2, 4, 8);
+      ctx.fillStyle = '#ccc';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y + 8);
+      ctx.lineTo(p.x - 3, p.y + 2);
+      ctx.lineTo(p.x + 3, p.y + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// ========== PARTICLES (for visual flair) ==========
+const particles = [];
+function addParticles(x, y, count, color) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 1) * 5,
+      life: 20 + Math.random() * 20,
+      maxLife: 40,
+      color: color || '#f80',
+    });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.1;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ========== GRAVITY / PHYSICS ==========
+function applyGravity(worm) {
+  let fell = false;
+  let iterations = 0;
+  while (!isSolid(Math.round(worm.x), Math.round(worm.y + 1)) && worm.y < H - 5 && iterations < 300) {
+    worm.y += 1;
+    worm.fallDist++;
+    fell = true;
+    iterations++;
+  }
+  // Fall damage (like original: > 150 pixels = -10 hp)
+  if (fell && worm.fallDist > 60) {
+    const dmg = Math.floor((worm.fallDist - 60) / 10);
+    if (dmg > 0) {
+      worm.hp -= dmg;
+      showMessage(worm.name + ' took ' + dmg + ' fall damage!');
+    }
+  }
+  if (fell) worm.fallDist = 0;
+  // Water death
+  if (worm.y >= H - 22) {
+    worm.hp = 0;
+  }
+  // Off-screen death
+  if (worm.x < -10 || worm.x > W + 10) {
+    worm.hp = 0;
+  }
+}
+
+// ========== HUD ==========
+function drawHUD() {
+  // Top bar background
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, W, 36);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, 36);
+  ctx.lineTo(W, 36);
+  ctx.stroke();
+
+  // Player 1 info
+  ctx.fillStyle = p1.color;
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(p1.name + ': ' + Math.max(0, p1.hp) + ' HP', 8, 14);
+
+  // P1 health bar
+  const b1w = 120;
+  ctx.fillStyle = '#300';
+  ctx.fillRect(8, 19, b1w, 8);
+  const h1f = Math.max(0, p1.hp / p1.maxHp);
+  ctx.fillStyle = h1f > 0.5 ? '#0f0' : h1f > 0.25 ? '#ff0' : '#f00';
+  ctx.fillRect(8, 19, b1w * h1f, 8);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(8, 19, b1w, 8);
+
+  // Player 2 info
+  ctx.fillStyle = p2.color;
+  ctx.textAlign = 'right';
+  ctx.fillText(p2.name + ': ' + Math.max(0, p2.hp) + ' HP', W - 8, 14);
+
+  // P2 health bar
+  ctx.fillStyle = '#003';
+  ctx.fillRect(W - 8 - b1w, 19, b1w, 8);
+  const h2f = Math.max(0, p2.hp / p2.maxHp);
+  ctx.fillStyle = h2f > 0.5 ? '#0f0' : h2f > 0.25 ? '#ff0' : '#f00';
+  ctx.fillRect(W - 8 - b1w, 19, b1w * h2f, 8);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(W - 8 - b1w, 19, b1w, 8);
+
+  // Turn indicator
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  if (game.state === 'playerTurn' || game.state === 'aiming') {
+    ctx.fillStyle = '#ff0';
+    ctx.fillText('YOUR TURN', W / 2, 14);
+    // Selected weapon
+    if (game.selectedWeapon > 0) {
+      const wep = weapons[game.selectedWeapon];
+      let ammoText = '';
+      if (!wep.unlimited) {
+        const ammo = p1.ammo[wep.ammoKey];
+        ammoText = ' [' + ammo + ']';
+      }
+      ctx.fillStyle = '#0ff';
+      ctx.fillText(wep.name + ammoText, W / 2, 28);
+    }
+  } else if (game.state === 'aiTurn') {
+    ctx.fillStyle = '#f80';
+    ctx.fillText('CPU THINKING...', W / 2, 14);
+  }
+
+  // Weapon bar at bottom
+  drawWeaponBar();
+
+  // Message
+  if (game.messageTimer > 0) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(W / 2 - 160, H / 2 - 15, 320, 30);
+    ctx.strokeStyle = '#ff0';
+    ctx.strokeRect(W / 2 - 160, H / 2 - 15, 320, 30);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 13px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(game.message, W / 2, H / 2 + 5);
+    game.messageTimer--;
+  }
+
+  // Aiming indicators
+  if (game.state === 'aiming') {
+    const wep = weapons[game.selectedWeapon];
+    if (game.showCursor) {
+      // Crosshair cursor
+      ctx.strokeStyle = '#f00';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(game.cursorX - 10, game.cursorY);
+      ctx.lineTo(game.cursorX + 10, game.cursorY);
+      ctx.moveTo(game.cursorX, game.cursorY - 10);
+      ctx.lineTo(game.cursorX, game.cursorY + 10);
+      ctx.stroke();
+      ctx.strokeStyle = '#ff0';
+      ctx.beginPath();
+      ctx.arc(game.cursorX, game.cursorY, 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Power/direction indicator
+    if ([1, 5, 8, 10].includes(game.selectedWeapon)) {
+      const angle = game.aimDir === 1 ? -Math.PI / 4 : -Math.PI * 3 / 4;
+      const pw = game.power;
+      ctx.strokeStyle = '#ff0';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y - 10);
+      ctx.lineTo(p1.x + Math.cos(angle) * pw * 0.5, p1.y - 10 + Math.sin(angle) * pw * 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Power text
+      ctx.fillStyle = '#ff0';
+      ctx.font = '10px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('Power: ' + pw + '  Dir: ' + (game.aimDir === 1 ? 'RIGHT' : 'LEFT'), W / 2, H - 45);
+    }
+  }
+}
+
+function drawWeaponBar() {
+  const barY = H - 32;
+  ctx.fillStyle = 'rgba(0,0,0,0.8)';
+  ctx.fillRect(0, barY, W, 32);
+  ctx.strokeStyle = '#555';
+  ctx.beginPath();
+  ctx.moveTo(0, barY);
+  ctx.lineTo(W, barY);
+  ctx.stroke();
+
+  const wepNames = ['', 'BOM', 'AIR', 'GUN', 'TEL', 'GRN', 'PUN', 'DRL', 'MIS', 'BLD', 'PAR'];
+  const wepKeys  = ['', '1',   '2',   '3',   '4',   '5',   '6',   '7',   '8',   '9',   '0'];
+
+  for (let i = 1; i <= 10; i++) {
+    const bx = 10 + (i - 1) * 62;
+    const selected = game.selectedWeapon === i;
+    ctx.fillStyle = selected ? '#440' : '#222';
+    ctx.fillRect(bx, barY + 3, 56, 26);
+    ctx.strokeStyle = selected ? '#ff0' : '#555';
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.strokeRect(bx, barY + 3, 56, 26);
+
+    ctx.fillStyle = '#888';
+    ctx.font = '9px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(wepKeys[i], bx + 2, barY + 13);
+
+    ctx.fillStyle = selected ? '#ff0' : '#ccc';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(wepNames[i], bx + 28, barY + 24);
+  }
+}
+
+function showMessage(msg, dur) {
+  game.message = msg;
+  game.messageTimer = dur || 90;
+}
+
+// ========== PLAYER TURN ==========
+function handlePlayerTurn() {
+  if (game.state !== 'playerTurn') return;
+
+  // Movement with arrow keys
+  if (keys['ArrowRight']) {
+    if (p1.x < W - 5) {
+      const nextY = findGround(p1.x + 2);
+      if (nextY >= p1.y - 8) { // can climb up to 8px
+        p1.x += 2;
+        p1.y = nextY;
+      }
+    }
+  }
+  if (keys['ArrowLeft']) {
+    if (p1.x > 5) {
+      const nextY = findGround(p1.x - 2);
+      if (nextY >= p1.y - 8) {
+        p1.x -= 2;
+        p1.y = nextY;
+      }
+    }
+  }
+
+  // Weapon selection
+  for (let k = 0; k <= 9; k++) {
+    const key = k.toString();
+    if (keysJustPressed[key]) {
+      const idx = k === 0 ? 10 : k;
+      game.selectedWeapon = idx;
+      game.state = 'aiming';
+      game.aimDir = p2.x > p1.x ? 1 : -1;
+      game.power = 50;
+      game.cursorX = p1.x;
+      game.cursorY = p1.y - 50;
+      game.showCursor = [2, 4, 9].includes(idx); // cursor-based weapons
+    }
+  }
+}
+
+function handleAiming() {
+  if (game.state !== 'aiming') return;
+
+  const wep = weapons[game.selectedWeapon];
+  if (!wep) { game.state = 'playerTurn'; return; }
+
+  // Check ammo
+  if (!wep.unlimited && p1.ammo[wep.ammoKey] <= 0) {
+    showMessage('No ammo for ' + wep.name + '!');
+    game.state = 'playerTurn';
+    game.selectedWeapon = -1;
+    return;
+  }
+
+  // Escape to cancel
+  if (keysJustPressed['Escape']) {
+    game.state = 'playerTurn';
+    game.selectedWeapon = -1;
+    return;
+  }
+
+  // Direction & Power for directional weapons
+  if ([1, 3, 5, 6, 7, 8, 10].includes(game.selectedWeapon)) {
+    if (keysJustPressed['ArrowRight']) game.aimDir = 1;
+    if (keysJustPressed['ArrowLeft']) game.aimDir = -1;
+    if (keys['ArrowUp']) game.power = Math.min(200, game.power + 2);
+    if (keys['ArrowDown']) game.power = Math.max(10, game.power - 2);
+  }
+
+  // Cursor movement for cursor weapons (air strike, teleport, builder)
+  if (game.showCursor) {
+    if (keys['ArrowRight']) game.cursorX += 4;
+    if (keys['ArrowLeft']) game.cursorX -= 4;
+    if (keys['ArrowUp']) game.cursorY -= 4;
+    if (keys['ArrowDown']) game.cursorY += 4;
+    game.cursorX = Math.max(0, Math.min(W, game.cursorX));
+    game.cursorY = Math.max(0, Math.min(H, game.cursorY));
+  }
+
+  // Fire with Space
+  if (keysJustPressed[' ']) {
+    fireWeapon(game.selectedWeapon, p1, p2, game.aimDir, game.power);
+    if (!wep.unlimited) p1.ammo[wep.ammoKey]--;
+    game.selectedWeapon = -1;
+  }
+}
+
+function fireWeapon(idx, attacker, target, dir, power) {
+  game.state = 'animating';
+  const speed = power * 0.06;
+
+  switch (idx) {
+    case 1: // Bomb
+      addProjectile(attacker.x, attacker.y - 15, dir * speed, -speed * 0.8, 'bomb', attacker);
+      endTurnAfterDelay(1500);
+      break;
+    case 2: // Air Strike
+      for (let i = 0; i < 4; i++) {
+        setTimeout(() => {
+          addProjectile(game.cursorX - 60 + i * 40, -10, 0, 4, 'airstrike', attacker);
+        }, i * 300);
+      }
+      endTurnAfterDelay(2500);
+      break;
+    case 3: // Chaingun
+      for (let i = 0; i < 8; i++) {
+        setTimeout(() => {
+          const spread = (Math.random() - 0.5) * 2;
+          addProjectile(attacker.x + dir * 10, attacker.y - 10, dir * 12, spread, 'chaingun', attacker);
+        }, i * 80);
+      }
+      endTurnAfterDelay(1500);
+      break;
+    case 4: // Teleport
+      addParticles(attacker.x, attacker.y, 20, '#0ff');
+      attacker.x = game.cursorX;
+      attacker.y = findGround(game.cursorX);
+      addParticles(attacker.x, attacker.y, 20, '#0ff');
+      endTurnAfterDelay(800);
+      break;
+    case 5: // Grenade
+      addProjectile(attacker.x, attacker.y - 15, dir * speed * 0.7, -speed, 'grenade', attacker);
+      endTurnAfterDelay(2000);
+      break;
+    case 6: { // Dragon Punch
+      const dx = target.x - attacker.x;
+      const dy = target.y - attacker.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 50) {
+        addExplosion((attacker.x + target.x) / 2, (attacker.y + target.y) / 2, 15, 10);
+        target.y -= 30;
+        target.x += dx > 0 ? 20 : -20;
+        addParticles(target.x, target.y, 15, '#f80');
+        showMessage('DRAGON PUNCH!');
+      } else {
+        // Jump toward target
+        attacker.y -= 30;
+        attacker.x += dir * 20;
+        showMessage('Too far! Jumped forward.');
+      }
+      endTurnAfterDelay(1000);
+      break;
+    }
+    case 7: // Drill
+      for (let i = 0; i < 40; i++) {
+        setTimeout(() => {
+          const dx = dir === 0 ? 0 : dir;
+          const dy = dir === 0 ? 1 : 0.3;
+          destroyTerrain(Math.round(attacker.x + dx * i * 3), Math.round(attacker.y + dy * i * 3), 5);
+        }, i * 30);
+      }
+      attacker.x += dir * 80;
+      endTurnAfterDelay(1500);
+      break;
+    case 8: // Missile
+      addProjectile(attacker.x, attacker.y - 20, dir * 2, -speed * 1.2, 'missile', attacker);
+      endTurnAfterDelay(2500);
+      break;
+    case 9: // Builder
+      buildTerrain(Math.round(game.cursorX - 10), Math.round(game.cursorY), 20, 80);
+      showMessage('Built wall!');
+      endTurnAfterDelay(800);
+      break;
+    case 10: // Parachute Bomb
+      addProjectile(attacker.x + dir * 20, attacker.y - 40, dir * speed * 0.4, -speed * 0.6, 'parachute', attacker);
+      endTurnAfterDelay(2500);
+      break;
+  }
+}
+
+function endTurnAfterDelay(ms) {
+  setTimeout(() => {
+    if (checkGameOver()) return;
+    applyGravity(p1);
+    applyGravity(p2);
+    if (checkGameOver()) return;
+    if (game.turn === 1) {
+      game.turn = 2;
+      game.state = 'aiTurn';
+      aiTimer = 60;
+    } else {
+      game.turn = 1;
+      game.state = 'playerTurn';
+    }
+  }, ms);
+}
+
+// ========== AI ==========
+let aiTimer = 0;
+function handleAI() {
+  if (game.state !== 'aiTurn') return;
+  aiTimer--;
+  if (aiTimer > 0) return;
+
+  // Simple AI: pick a weapon and fire toward player
+  const dx = p1.x - p2.x;
+  const dy = p1.y - p2.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  const aiDir = dx > 0 ? 1 : -1;
+
+  // Choose weapon based on situation
+  let choice;
+  const rand = Math.random();
+  if (dist < 50) {
+    choice = 6; // Dragon punch if close
+  } else if (rand < 0.25) {
+    choice = 1; // Bomb
+  } else if (rand < 0.4 && p2.ammo.grenade > 0) {
+    choice = 5; // Grenade
+  } else if (rand < 0.5) {
+    choice = 3; // Chaingun
+  } else if (rand < 0.6 && p2.ammo.air > 0) {
+    choice = 2; // Air strike
+  } else if (rand < 0.7 && p2.ammo.missile > 0) {
+    choice = 8; // Missile
+  } else if (rand < 0.8 && p2.hp < 30 && p2.ammo.teleport > 0) {
+    choice = 4; // Teleport away when low hp
+  } else if (rand < 0.85 && p2.ammo.parachute > 0) {
+    choice = 10; // Parachute
+  } else {
+    choice = 1; // Default bomb
+  }
+
+  const wep = weapons[choice];
+  if (wep && !wep.unlimited && p2.ammo[wep.ammoKey] <= 0) {
+    choice = 1; // fallback to bomb
+  }
+
+  // Compute power based on distance
+  const aiPower = Math.min(180, Math.max(30, dist * 0.6 + (Math.random() - 0.5) * 30));
+  const aiSpeed = aiPower * 0.06;
+
+  showMessage(p2.name + ' uses ' + weapons[choice].name + '!');
+
+  game.state = 'animating';
+
+  switch (choice) {
+    case 1: // Bomb
+      addProjectile(p2.x, p2.y - 15, aiDir * aiSpeed, -aiSpeed * 0.8, 'bomb', p2);
+      break;
+    case 2: // Air Strike
+      if (!wep.unlimited) p2.ammo[wep.ammoKey]--;
+      for (let i = 0; i < 4; i++) {
+        setTimeout(() => {
+          addProjectile(p1.x - 60 + i * 40 + (Math.random() - 0.5) * 20, -10, 0, 4, 'airstrike', p2);
+        }, i * 300);
+      }
+      break;
+    case 3: // Chaingun
+      for (let i = 0; i < 8; i++) {
+        setTimeout(() => {
+          const spread = (Math.random() - 0.5) * 3;
+          addProjectile(p2.x + aiDir * 10, p2.y - 10, aiDir * 12, spread, 'chaingun', p2);
+        }, i * 80);
+      }
+      break;
+    case 4: // Teleport
+      if (!wep.unlimited) p2.ammo[wep.ammoKey]--;
+      addParticles(p2.x, p2.y, 20, '#0ff');
+      // Teleport to a random safe spot far from player
+      let bestX = p2.x;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const tx = Math.random() * W;
+        const ty = findGround(tx);
+        const d = Math.abs(tx - p1.x);
+        if (d > 150 && ty < H - 30) { bestX = tx; break; }
+      }
+      p2.x = bestX;
+      p2.y = findGround(bestX);
+      addParticles(p2.x, p2.y, 20, '#0ff');
+      break;
+    case 5: // Grenade
+      if (!wep.unlimited) p2.ammo[wep.ammoKey]--;
+      addProjectile(p2.x, p2.y - 15, aiDir * aiSpeed * 0.7, -aiSpeed, 'grenade', p2);
+      break;
+    case 6: // Dragon Punch
+      if (dist < 50) {
+        addExplosion((p2.x + p1.x) / 2, (p2.y + p1.y) / 2, 15, 10);
+        p1.y -= 30;
+        p1.x += aiDir * 20;
+        addParticles(p1.x, p1.y, 15, '#f80');
+      } else {
+        p2.x += aiDir * 20;
+        p2.y -= 30;
+      }
+      break;
+    case 8: // Missile
+      if (!wep.unlimited) p2.ammo[wep.ammoKey]--;
+      addProjectile(p2.x, p2.y - 20, aiDir * 2, -aiSpeed * 1.2, 'missile', p2);
+      break;
+    case 10: // Parachute
+      if (!wep.unlimited) p2.ammo[wep.ammoKey]--;
+      addProjectile(p2.x + aiDir * 20, p2.y - 40, aiDir * aiSpeed * 0.4, -aiSpeed * 0.6, 'parachute', p2);
+      break;
+  }
+
+  endTurnAfterDelay(2000);
+}
+
+// ========== GAME OVER ==========
+function checkGameOver() {
+  if (p1.hp <= 0 && p2.hp <= 0) {
+    game.state = 'gameOver';
+    showMessage('DRAW GAME!', 300);
+    return true;
+  }
+  if (p1.hp <= 0) {
+    game.state = 'gameOver';
+    showMessage(p2.name + ' WINS THE GAME!', 300);
+    return true;
+  }
+  if (p2.hp <= 0) {
+    game.state = 'gameOver';
+    showMessage(p1.name + ' WINS THE GAME!', 300);
+    return true;
+  }
+  return false;
+}
+
+function drawGameOver() {
+  if (game.state !== 'gameOver') return;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#ff0';
+  ctx.font = 'bold 28px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 30);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '18px monospace';
+  if (p1.hp <= 0 && p2.hp <= 0) {
+    ctx.fillText('DRAW GAME!', W / 2, H / 2 + 10);
+  } else if (p1.hp <= 0) {
+    ctx.fillStyle = p2.color;
+    ctx.fillText(p2.name + ' WINS!', W / 2, H / 2 + 10);
+  } else {
+    ctx.fillStyle = p1.color;
+    ctx.fillText(p1.name + ' WINS!', W / 2, H / 2 + 10);
+  }
+
+  ctx.fillStyle = '#aaa';
+  ctx.font = '14px monospace';
+  ctx.fillText('Press SPACE to play again', W / 2, H / 2 + 50);
+
+  if (keysJustPressed[' ']) {
+    startGame();
+  }
+}
+
+// ========== WIND INDICATOR (visual only) ==========
+let wind = 0;
+function drawWind() {
+  ctx.fillStyle = '#aaa';
+  ctx.font = '9px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('WIND', W / 2, 46);
+  const ww = 40;
+  ctx.fillStyle = '#333';
+  ctx.fillRect(W / 2 - ww, 48, ww * 2, 6);
+  ctx.fillStyle = wind > 0 ? '#4af' : '#fa4';
+  ctx.fillRect(W / 2, 48, wind * ww / 5, 6);
+  ctx.strokeStyle = '#888';
+  ctx.strokeRect(W / 2 - ww, 48, ww * 2, 6);
+}
+
+// ========== MAIN LOOP ==========
+function gameLoop() {
+  // Clear
+  ctx.clearRect(0, 0, W, H);
+
+  // Draw terrain
+  ctx.drawImage(terrainCanvas, 0, 0);
+
+  // Update
+  updateProjectiles();
+  updateParticles();
+
+  // Draw
+  drawProjectiles();
+  drawExplosions();
+  drawParticles();
+
+  // Draw worms
+  if (p1.hp > 0) drawWorm(p1, p2.x < p1.x);
+  if (p2.hp > 0) drawWorm(p2, p1.x < p2.x);
+
+  // HUD
+  drawHUD();
+  drawWind();
+
+  // Handle game states
+  handlePlayerTurn();
+  handleAiming();
+  handleAI();
+  drawGameOver();
+
+  // Clear just-pressed keys
+  for (const k in keysJustPressed) delete keysJustPressed[k];
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ========== START ==========
+function startGame() {
+  document.getElementById('startScreen').style.display = 'none';
+
+  // Generate terrain
+  const heights = generateTerrain();
+
+  // Place worms at random positions on terrain (like original's spawn positions)
+  const spawnPositions = [80, 160, 250, 350, 430, 520, 580];
+  const s1 = spawnPositions[Math.floor(Math.random() * spawnPositions.length)];
+  let s2;
+  do {
+    s2 = spawnPositions[Math.floor(Math.random() * spawnPositions.length)];
+  } while (Math.abs(s2 - s1) < 100);
+
+  p1.x = s1;
+  p1.y = findGround(s1);
+  p1.hp = 100;
+  p1.fallDist = 0;
+  p1.ammo = { air: 2, teleport: 2, grenade: 5, missile: 1, builder: 2, parachute: 1 };
+
+  p2.x = s2;
+  p2.y = findGround(s2);
+  p2.hp = 100;
+  p2.fallDist = 0;
+  p2.ammo = { air: 2, teleport: 2, grenade: 5, missile: 1, builder: 2, parachute: 1 };
+
+  wind = (Math.random() - 0.5) * 6;
+
+  // Clear projectiles
+  projectiles.length = 0;
+  explosions.length = 0;
+  particles.length = 0;
+
+  game.state = 'playerTurn';
+  game.turn = 1;
+  game.selectedWeapon = -1;
+  game.messageTimer = 0;
+  aiTimer = 0;
+
+  showMessage('BATTLE START! Your turn - select a weapon (1-0)', 120);
+}
+
+// Initial render of menu background
+function drawMenu() {
+  ctx.fillStyle = '#004466';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#006';
+  for (let i = 0; i < 50; i++) {
+    ctx.beginPath();
+    ctx.arc(Math.random() * W, Math.random() * H, Math.random() * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+drawMenu();
+gameLoop();
+</script>
+</body>
+</html>
